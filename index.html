@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Динозавр — бег по пустыне</title>
+<meta name="claude:search" content="Мобильная игра-раннер про динозавра в стиле офлайн-игры Chrome. Динозавр бежит по пустыне: нужно прыгать через кактусы и пригибаться под птерозаврами, скорость растёт, день сменяется ночью. Управление касанием на телефоне или клавишами на компьютере, рекорд сохраняется.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<style>
+:root{--bg:#f7f7f7;--fg:#535353;--btn:rgba(83,83,83,.12)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,Menlo,Consolas,monospace;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation;
+padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);box-sizing:border-box;display:flex;flex-direction:column;height:100dvh}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px 0;font-weight:700;letter-spacing:.08em;font-size:14px}
+#mute{background:var(--btn);color:var(--fg);border:0;border-radius:10px;padding:8px 12px;font:inherit;font-size:13px}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:0 8px}
+canvas{display:block;touch-action:none}
+</style>
+<header><span>ДИНОЗАВР</span><button id="mute" type="button">Звук: вкл</button></header>
+<div id="stage"><canvas id="c" aria-label="Игра: динозавр"></canvas></div>
+<style>
+#controls{display:flex;gap:12px;padding:8px 12px 14px;height:30vh;max-height:240px;min-height:120px}
+#controls button{flex:1;border:0;border-radius:22px;background:var(--btn);color:var(--fg);font:inherit;font-weight:700;font-size:18px;letter-spacing:.06em;touch-action:none}
+#controls button.on{background:var(--fg);color:var(--bg)}
+#bJump{flex:1.4!important}
+</style>
+<div id="controls">
+<button id="bDuck" type="button">▼ ПРИГНУТЬСЯ</button>
+<button id="bJump" type="button">▲ ПРЫЖОК</button>
+</div>
+<script>
+(function(){
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),stage=document.getElementById('stage');
+const LW=480,LH=220,GY=182;
+let scale=1,dpr=1;
+function resize(){
+  const cw=stage.clientWidth-16,ch=stage.clientHeight;
+  scale=Math.max(.3,Math.min(cw/LW,ch/LH));
+  dpr=Math.min(window.devicePixelRatio||1,3);
+  cv.style.width=LW*scale+'px';cv.style.height=LH*scale+'px';
+  cv.width=Math.round(LW*scale*dpr);cv.height=Math.round(LH*scale*dpr);
+}
+window.addEventListener('resize',resize);resize();
+
+// --- сохранение рекорда ---
+let hi=0;
+try{hi=parseInt(localStorage.getItem('dino-hi')||'0',10)||0}catch(e){}
+function saveHi(){try{localStorage.setItem('dino-hi',String(hi))}catch(e){}}
+
+// --- звук ---
+let AC=null,muted=false;
+function ensureAudio(){try{if(!AC){const C=window.AudioContext||window.webkitAudioContext;if(C)AC=new C()}if(AC&&AC.state==='suspended')AC.resume()}catch(e){}}
+function beep(f,d,f2,v){
+  if(muted||!AC)return;
+  try{const o=AC.createOscillator(),g=AC.createGain(),t=AC.currentTime;
+    o.type='square';o.frequency.setValueAtTime(f,t);
+    if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);
+    g.gain.setValueAtTime(v||.04,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+    o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+d)}catch(e){}
+}
+const muteBtn=document.getElementById('mute');
+muteBtn.addEventListener('click',()=>{muted=!muted;muteBtn.textContent=muted?'Звук: выкл':'Звук: вкл';ensureAudio()});
+
+// --- состояние ---
+let state='ready',dino,obs,clouds,stars,speed,dist,score,night=0,t=0,spawnIn,flash=0,overAt=0,legT=0,leg=0,groundOff=0,lastMile=0;
+function reset(){
+  dino={x:40,fy:GY,vy:0,onGround:true,duck:false};
+  obs=[];speed=280;dist=0;score=0;spawnIn=1;flash=0;lastMile=0;
+  clouds=[];for(let i=0;i<4;i++)clouds.push({x:Math.random()*LW,y:20+Math.random()*60});
+  stars=[];for(let i=0;i<24;i++)stars.push({x:Math.random()*LW,y:10+Math.random()*100,s:Math.random()<.3?2:1});
+}
+reset();
+
+// --- управление ---
+let duckHeld=false;
+function jump(){
+  if(state==='ready'){state='running'}
+  if(state==='running'&&dino.onGround){dino.vy=-610;dino.onGround=false;beep(520,.12,880)}
+  else if(state==='over'&&performance.now()-overAt>450){reset();state='running'}
+}
+function setDuck(v){
+  duckHeld=v;
+  document.getElementById('bDuck').classList.toggle('on',v);
+}
+stage.addEventListener('pointerdown',e=>{e.preventDefault();ensureAudio();jump()});
+function bindBtn(id,down,up){
+  const b=document.getElementById(id);
+  b.addEventListener('pointerdown',e=>{e.preventDefault();ensureAudio();down()});
+  ['pointerup','pointercancel','pointerleave'].forEach(n=>b.addEventListener(n,e=>{e.preventDefault();up&&up()}));
+  b.addEventListener('contextmenu',e=>e.preventDefault());
+}
+bindBtn('bJump',()=>{jump();document.getElementById('bJump').classList.add('on')},()=>document.getElementById('bJump').classList.remove('on'));
+bindBtn('bDuck',()=>setDuck(true),()=>setDuck(false));
+window.addEventListener('keydown',e=>{
+  if(['Space','ArrowUp','KeyW'].includes(e.code)){e.preventDefault();ensureAudio();if(!e.repeat)jump()}
+  if(['ArrowDown','KeyS'].includes(e.code)){e.preventDefault();setDuck(true)}
+});
+window.addEventListener('keyup',e=>{if(['ArrowDown','KeyS'].includes(e.code))setDuck(false)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)last=0});
+
+// --- логика ---
+function spawn(){
+  const bird=score>250&&Math.random()<.3;
+  if(bird){
+    const high=Math.random()<.5;
+    obs.push({t:'b',x:LW+20,y:high?GY-58:GY-30,w:40,h:26});
+  }else{
+    const big=Math.random()<.4,n=1+Math.floor(Math.random()*(score>150?3:2)),pw=big?18:13,h=big?46:32;
+    obs.push({t:'c',x:LW+20,y:GY-h,w:n*pw+(n-1)*3,h,n,pw});
+  }
+  const gap=240+speed*.35+Math.random()*200;
+  spawnIn=gap/speed;
+}
+function hit(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function dinoBoxes(){
+  const d=dino;
+  if(d.duck&&d.onGround)return[{x:d.x+4,y:d.fy-24,w:50,h:22}];
+  return[{x:d.x+6,y:d.fy-34,w:26,h:30},{x:d.x+26,y:d.fy-46,w:16,h:18}];
+}
+function die(){
+  state='over';overAt=performance.now();
+  if(score>hi){hi=score;saveHi()}
+  beep(300,.35,70,.06);
+  try{navigator.vibrate&&navigator.vibrate(120)}catch(e){}
+}
+function update(dt){
+  t+=dt;
+  const d=dino;
+  d.duck=duckHeld;
+  if(state==='running'){
+    speed=Math.min(720,280+score*.35);
+    dist+=speed*dt;score=Math.floor(dist/12);
+    if(Math.floor(score/100)>lastMile){lastMile=Math.floor(score/100);flash=.9;beep(880,.1,1320)}
+    spawnIn-=dt;if(spawnIn<=0)spawn();
+    for(const o of obs)o.x-=speed*dt;
+    obs=obs.filter(o=>o.x+o.w>-10);
+    groundOff+=speed*dt;
+    for(const c of clouds){c.x-=speed*.12*dt;if(c.x<-50){c.x=LW+Math.random()*80;c.y=20+Math.random()*60}}
+    legT+=dt;if(legT>.1){legT=0;leg^=1}
+    if(!d.onGround){
+      d.vy+=1900*(d.duck?2.6:1)*dt;d.fy+=d.vy*dt;
+      if(d.fy>=GY){d.fy=GY;d.vy=0;d.onGround=true}
+    }
+    const boxes=dinoBoxes();
+    for(const o of obs){
+      const ob={x:o.x+3,y:o.y+3,w:o.w-6,h:o.h-5};
+      if(boxes.some(b=>hit(b,ob))){die();break}
+    }
+  }
+  if(flash>0)flash-=dt;
+  const target=Math.floor(score/500)%2;
+  night+=(target-night)*Math.min(1,dt*1.5);
+}
+
+// --- рисование ---
+function mix(a,b,k){return a.map((v,i)=>Math.round(v+(b[i]-v)*k))}
+const BG_D=[200,236,220],BG_N=[12,26,34],FG_D=[24,64,36],FG_N=[214,244,222];
+const L1D=[140,200,150],L1N=[20,48,40],L2D=[96,168,108],L2N=[16,62,46],L3D=[46,125,60],L3N=[10,78,48];
+const TRD=[110,78,50],TRN=[50,36,28],GRD=[124,88,52],GRN=[52,38,28],GR2D=[160,120,76],GR2N=[78,58,40];
+let lastTheme='';
+function rgb(a,al){return al==null?`rgb(${a[0]},${a[1]},${a[2]})`:`rgba(${a[0]},${a[1]},${a[2]},${al})`}
+function draw(){
+  const bg=mix(BG_D,BG_N,night),fg=mix(FG_D,FG_N,night);
+  const th=rgb(bg)+rgb(fg);
+  if(th!==lastTheme){lastTheme=th;const r=document.documentElement.style;r.setProperty('--bg',rgb(bg));r.setProperty('--fg',rgb(fg));r.setProperty('--btn',rgb(fg,.14))}
+  const FG=rgb(fg),BG=rgb(bg);
+  ctx.setTransform(scale*dpr,0,0,scale*dpr,0,0);
+  ctx.fillStyle=BG;ctx.fillRect(0,0,LW,LH);
+  const R=(x,y,w,h)=>ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));
+  // звёзды и луна
+  if(night>.05){
+    ctx.fillStyle=rgb(fg,night*.8);
+    for(const s of stars)R(s.x,s.y,s.s,s.s);
+    ctx.beginPath();ctx.arc(400,50,14,0,7);ctx.fill();
+    ctx.fillStyle=BG;ctx.beginPath();ctx.arc(407,46,12,0,7);ctx.fill();
+  }
+  // облака
+  ctx.fillStyle=`rgba(255,255,255,${.6-.45*night})`;
+  for(const c of clouds){R(c.x,c.y,36,8);R(c.x+8,c.y-6,20,8);R(c.x+16,c.y+6,28,4)}
+  // джунгли
+  const lerpC=(x,y)=>rgb(mix(x,y,night));
+  const hsh=k=>(Math.imul(k,2654435761)>>>0);
+  ctx.fillStyle=lerpC(L1D,L1N);
+  {const tl=70,off=groundOff*.1,k0=Math.floor(off/tl);
+    for(let k=k0;k<k0+Math.ceil(LW/tl)+2;k++){const h=hsh(k);ctx.beginPath();ctx.arc(k*tl-off+tl/2,GY-18-(h%22),34+(h>>4)%22,0,7);ctx.fill()}
+    R(0,GY-30,LW,30);}
+  {const tl=120,off=groundOff*.3,k0=Math.floor(off/tl);
+    for(let k=k0;k<k0+Math.ceil(LW/tl)+2;k++){
+      const h=hsh(k+99),x=k*tl-off+(h%40),th=70+(h>>3)%40;
+      ctx.fillStyle=lerpC(TRD,TRN);R(x,GY-th,8,th);
+      ctx.fillStyle=lerpC(L2D,L2N);
+      for(const q of [[4,-th,24],[-14,-th+12,18],[22,-th+12,18],[4,-th-16,16]]){ctx.beginPath();ctx.arc(x+q[0],GY+q[1],q[2],0,7);ctx.fill()}
+    }}
+  ctx.fillStyle=lerpC(GRD,GRN);R(0,GY,LW,LH-GY);
+  ctx.fillStyle=lerpC(L3D,L3N);R(0,GY,LW,4);
+  ctx.fillStyle=lerpC(GR2D,GR2N);
+  {const tile=40,k0=Math.floor(groundOff/tile);
+    for(let k=k0;k<k0+Math.ceil(LW/tile)+2;k++){
+      const h=hsh(k);
+      R(k*tile-groundOff+(h%30),GY+9+((h>>5)%10),2+(h>>9)%8,2);
+    }}
+  ctx.fillStyle=lerpC(L3D,L3N);
+  {const tl=64,off=groundOff*.2,k0=Math.floor(off/tl);
+    for(let k=k0;k<k0+Math.ceil(LW/tl)+2;k++){
+      const h=hsh(k+7),x=k*tl-off+(h%30),len=14+(h>>3)%46;
+      R(x,0,2,len);ctx.beginPath();ctx.arc(x+1,len,4+(h>>7)%3,0,7);ctx.fill();
+    }
+    R(0,0,LW,8);}
+  // препятствия
+  const CAC=lerpC([22,96,44],[84,176,96]),BIRD=lerpC([112,48,150],[180,120,220]);
+  for(const o of obs){
+    ctx.fillStyle=o.t==='c'?CAC:BIRD;
+    if(o.t==='c'){
+      for(let i=0;i<o.n;i++){
+        const px=o.x+i*(o.pw+3),tw=Math.round(o.pw*.38);
+        R(px+(o.pw-tw)/2,o.y,tw,o.h);
+        R(px,o.y+o.h*.38,o.pw*.32,4);R(px,o.y+o.h*.38-9,4,13);
+        R(px+o.pw-o.pw*.32,o.y+o.h*.52,o.pw*.32,4);R(px+o.pw-4,o.y+o.h*.52-9,4,13);
+      }
+    }else{
+      const up=Math.floor(t/.15)%2===0;
+      R(o.x+6,o.y+10,26,7);R(o.x,o.y+8,10,5);R(o.x-4,o.y+10,5,2);R(o.x+30,o.y+8,10,4);
+      if(up)R(o.x+14,o.y,10,10);else R(o.x+14,o.y+17,10,9);
+    }
+  }
+  // динозавр
+  const d=dino,dead=state==='over';
+  const OR='#ff7a2f',OD='#d9531a',YE='#ffd54f',SP='#8e2f1a',DK='#222';
+  const eye=(ex,ey)=>{
+    ctx.fillStyle='#fff';R(ex,ey,7,7);
+    ctx.fillStyle=DK;
+    if(dead){R(ex+1,ey+1,5,1);R(ex+1,ey+5,5,1);R(ex+3,ey+1,1,5)}else R(ex+3,ey+2,3,4);
+  };
+  if(d.duck&&d.onGround){
+    const y=d.fy-30,run=state==='running';
+    ctx.fillStyle=OR;R(d.x,y+8,40,16);R(d.x-6,y+10,8,6);R(d.x+34,y,24,16);
+    ctx.fillStyle=YE;R(d.x+10,y+18,24,6);
+    ctx.fillStyle=SP;R(d.x+6,y+3,5,5);R(d.x+16,y+3,5,5);R(d.x+26,y+3,5,5);
+    ctx.fillStyle=OD;R(d.x+8,y+24,7,6-(run&&leg?3:0));R(d.x+24,y+24,7,6-(run&&!leg?3:0));
+    eye(d.x+43,y+2);
+    ctx.fillStyle=DK;R(d.x+46,y+12,12,2);
+  }else{
+    const y=d.fy-48,lift=d.onGround&&state==='running';
+    ctx.fillStyle=SP;R(d.x+8,y+9,5,5);R(d.x+17,y+9,5,5);R(d.x+1,y+13,5,5);
+    ctx.fillStyle=OR;R(d.x+6,y+14,26,22);R(d.x,y+18,10,8);R(d.x+2,y+24,6,6);R(d.x+24,y+2,20,18);
+    ctx.fillStyle=YE;R(d.x+16,y+26,14,10);
+    ctx.fillStyle=OD;R(d.x+30,y+26,8,3);
+    R(d.x+10,y+36,7,12-(lift&&leg?5:0));R(d.x+22,y+36,7,12-(lift&&!leg?5:0));
+    eye(d.x+32,y+5);
+    ctx.fillStyle=DK;R(d.x+34,y+15,10,2);
+  }
+  // счёт
+  ctx.font='bold 14px ui-monospace,Menlo,Consolas,monospace';ctx.textAlign='right';ctx.textBaseline='top';
+  ctx.fillStyle=rgb(bg,.6);R(LW-182,6,176,22);
+  const sc=String(score).padStart(5,'0'),hs=String(hi).padStart(5,'0');
+  ctx.fillStyle=rgb(fg,.55);ctx.fillText('РЕКОРД '+hs,LW-84,10);
+  if(!(flash>0&&Math.floor(flash/.12)%2===0)){ctx.fillStyle=FG;ctx.fillText(sc,LW-10,10)}
+  // подписи
+  ctx.textAlign='center';ctx.fillStyle=FG;
+  if(state==='ready'){ctx.fillStyle=rgb(bg,.65);R(LW/2-120,70,240,30);ctx.fillStyle=FG;ctx.font='bold 16px ui-monospace,Menlo,monospace';ctx.fillText('Нажми, чтобы начать',LW/2,78)}
+  if(state==='over'){
+    ctx.fillStyle=rgb(bg,.65);R(LW/2-140,56,280,66);ctx.fillStyle=FG;
+    ctx.font='bold 22px ui-monospace,Menlo,monospace';ctx.fillText('КОНЕЦ ИГРЫ',LW/2,66);
+    ctx.font='14px ui-monospace,Menlo,monospace';ctx.fillText('Нажми, чтобы играть снова',LW/2,98);
+  }
+}
+
+let last=0;
+function frame(ts){
+  const dt=last?Math.min(.033,(ts-last)/1000):0;last=ts;
+  update(dt);draw();requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
